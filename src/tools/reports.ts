@@ -1,7 +1,15 @@
 import { z } from "zod";
-import { forOrganizations, jsonResult, kvantRequest, type KvantQueryValue } from "../client.js";
+import {
+  enrichTasksWithUiUrl,
+  forOrganizations,
+  jsonResult,
+  kvantRequest,
+  type KvantQueryValue,
+} from "../client.js";
+import { parseKvantDateTime } from "../last-done-at.js";
 import { organizationReadShape } from "../session.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { readOnlyAnnotations } from "./annotations.js";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -74,6 +82,40 @@ const reportDateSchema = z.string().refine((value) => reportDateSortKey(value) !
 
 const openStateIdSchema = z.number().int().min(1).max(4);
 
+/** Compact row, in the order returned when `fields` is omitted. */
+export const REPORT_SHORT_FIELDS = [
+  "id",
+  "name",
+  "type_id",
+  "state_id",
+  "creator_id",
+  "to_user_id",
+  "created_at",
+  "due_at",
+  "took_to_work_at",
+  "last_done_at",
+  "is_canceled",
+  "ui_url",
+] as const;
+
+export type ReportShortField = (typeof REPORT_SHORT_FIELDS)[number];
+
+const REPORT_ROW_KEYS = ["data", "tasks", "items", "rows"] as const;
+
+const TITLE_SLUGS = [
+  "communication_name",
+  "question_title",
+  "decision_title",
+  "meeting_name",
+] as const;
+
+const TITLE_SLUG_BY_TYPE: Record<number, (typeof TITLE_SLUGS)[number]> = {
+  1: "communication_name",
+  2: "question_title",
+  6: "decision_title",
+  13: "meeting_name",
+};
+
 export const TASKS_LIST_REPORT_DESCRIPTION =
   "Get the tasks list report (GET /report/tasks_list_report). " +
   "Example: task_filter_type_id=1, program_id=<project id>, organization=<name>. " +
@@ -83,7 +125,10 @@ export const TASKS_LIST_REPORT_DESCRIPTION =
   "Pagination and filters are optional and are sent only when set: offset, limit, state_id (open states 1 Incoming, 2 Accepted, 3 In Progress, 4 Approve), to_user_id (performer), creator_id (sender), start_date_from, start_date_to, end_date_from, end_date_to. " +
   "Omit offset and limit to keep the previous request: those query params are not added, and the Open API returns its default first page. " +
   "Dates are YYYY-MM-DD or YYYY-MM-DD HH:mm:ss with no T and no timezone. " +
-  "last_done_at in this report is the upstream value. The API can shift it by the completer's timezone versus +03. This tool does not load the work log, so it does not correct that field; kvant_tasks_get does, using the completion log.";
+  "last_done_at in this report is the upstream value. The API can shift it by the completer's timezone versus +03. This tool does not load the work log, so it does not correct that field; kvant_tasks_get does, using the completion log. " +
+  "Each row with a string key gets ui_url https://{subdomain}.kvant.app/tasks/show/{key}. With organization \"all\", the URL uses that organization's subdomain. A row with no string key, or a session with no subdomain, omits ui_url. " +
+  "format is omitted or full for this card. format short replaces each row with id, name, type_id, state_id, creator_id, to_user_id, created_at, due_at, took_to_work_at, last_done_at, is_canceled, ui_url. name is a non-empty title, otherwise the inputs_values title slug for type_id (communication_name, question_title, decision_title, meeting_name). Acceptance time is not a column; it is only in the work log (kvant_tasks_get_logs). fields selects a subset of those names and is valid only with format short. " +
+  "summary true adds counts by state, overdue, and performer (to_user_id) for this page only: the rows in this response after the program_id post-filter. The summary covers one page only. It is not the upstream count and not the whole report. Omit summary or pass false for no summary. Pair summary with format short so the page is not truncated. A due_at with no offset is read as the Kvant +03 clock. Completed (state_id 5) and canceled rows are closed, not overdue. format, fields, and summary are not sent to the API.";
 
 export const tasksListReportInputShape = {
   task_filter_type_id: z
@@ -158,6 +203,24 @@ export const tasksListReportInputShape = {
     .optional()
     .describe(
       "Inclusive upper bound forwarded as end_date_to. YYYY-MM-DD or YYYY-MM-DD HH:mm:ss with no T and no timezone. Must be on or after end_date_from when both are set."
+    ),
+  format: z
+    .enum(["full", "short"])
+    .optional()
+    .describe(
+      'Response shape. Omit or "full" for the current card plus ui_url. "short" returns compact rows. fields is valid only with format "short". Not sent to the API.'
+    ),
+  fields: z
+    .array(z.enum(REPORT_SHORT_FIELDS))
+    .optional()
+    .describe(
+      'Subset of short fields, in this order. Valid only with format "short". Omit for id, name, type_id, state_id, creator_id, to_user_id, created_at, due_at, took_to_work_at, last_done_at, is_canceled, ui_url. Not sent to the API.'
+    ),
+  summary: z
+    .boolean()
+    .optional()
+    .describe(
+      "When true, add counts by state, overdue, and performer for this page only (the rows in this response after the program_id post-filter). The summary covers one page only. It is not the upstream count and not the whole report. Omit or false to leave the payload without a summary. Pair with format short so the page is not truncated. Not sent to the API."
     ),
   ...organizationReadShape,
 };
@@ -259,18 +322,290 @@ export function buildTasksListReportParams(
   return params;
 }
 
+/** `fields` applies only to the short projection. Reject it before any request. */
+export function assertReportViewArgs(input: {
+  format?: "full" | "short";
+  fields?: readonly string[];
+}): void {
+  if (input.fields !== undefined && input.format !== "short") {
+    throw new Error('fields is only valid with format "short"');
+  }
+}
+
+function asId(value: unknown): number | undefined {
+  if (typeof value === "number" && Number.isInteger(value)) return value;
+  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    return Number.isInteger(parsed) ? parsed : undefined;
+  }
+  return undefined;
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+function inputSlug(item: unknown): string | undefined {
+  const rec = asRecord(item);
+  if (!rec) return undefined;
+  const direct = nonEmptyString(rec.translate_slug);
+  if (direct) return direct;
+  const input = asRecord(rec.input);
+  return input ? nonEmptyString(input.translate_slug) : undefined;
+}
+
+function inputText(item: unknown): string | undefined {
+  const rec = asRecord(item);
+  if (!rec) return undefined;
+  const direct = nonEmptyString(rec.value);
+  if (direct) return direct;
+  const nested = asRecord(rec.value);
+  return nested ? nonEmptyString(nested.value) : undefined;
+}
+
+/** Non-empty title, otherwise the type's title slug in inputs_values. */
+export function taskDisplayName(row: unknown): string | null {
+  const rec = asRecord(row);
+  if (!rec) return null;
+  const title = nonEmptyString(rec.title);
+  if (title) return title;
+  const inputs = Array.isArray(rec.inputs_values) ? rec.inputs_values : [];
+  const bySlug = new Map<string, string>();
+  for (const item of inputs) {
+    const slug = inputSlug(item);
+    const text = inputText(item);
+    if (slug && text && !bySlug.has(slug)) bySlug.set(slug, text);
+  }
+  const typeId = asId(rec.type_id);
+  if (typeId !== undefined) {
+    const preferred = TITLE_SLUG_BY_TYPE[typeId];
+    const preferredText = preferred ? bySlug.get(preferred) : undefined;
+    if (preferredText) return preferredText;
+  }
+  for (const slug of TITLE_SLUGS) {
+    const text = bySlug.get(slug);
+    if (text) return text;
+  }
+  return null;
+}
+
+function projectShortRow(
+  row: unknown,
+  fields: readonly ReportShortField[]
+): Record<string, unknown> {
+  const rec = asRecord(row) ?? {};
+  const out: Record<string, unknown> = {};
+  for (const field of fields) {
+    if (field === "name") {
+      out.name = taskDisplayName(row);
+      continue;
+    }
+    if (field === "ui_url") {
+      out.ui_url = typeof rec.ui_url === "string" ? rec.ui_url : null;
+      continue;
+    }
+    out[field] = field in rec && rec[field] !== undefined ? rec[field] : null;
+  }
+  return out;
+}
+
+/** First task list on a report payload. A bare array is that list. */
+export function primaryReportRows(payload: unknown): unknown[] {
+  if (Array.isArray(payload)) return payload;
+  const root = asRecord(payload);
+  if (!root) return [];
+  for (const key of REPORT_ROW_KEYS) {
+    if (Array.isArray(root[key])) return root[key] as unknown[];
+  }
+  return [];
+}
+
+function kvantInstantMillis(
+  value: NonNullable<ReturnType<typeof parseKvantDateTime>>
+): number {
+  return (
+    Date.UTC(value.year, value.month - 1, value.day, value.hour, value.minute, value.second) -
+    value.offsetMinutes * 60_000
+  );
+}
+
+/** Instant of a report due_at. Offset-less wall time and date-only values are +03. */
+export function reportDueMillis(value: unknown): number | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const direct = parseKvantDateTime(trimmed);
+  if (direct) return kvantInstantMillis(direct);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const parsed = parseKvantDateTime(`${trimmed} 00:00:00+03`);
+    return parsed ? kvantInstantMillis(parsed) : null;
+  }
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)) {
+    const parsed = parseKvantDateTime(`${trimmed}+03`);
+    return parsed ? kvantInstantMillis(parsed) : null;
+  }
+  return null;
+}
+
+function isClosedReportRow(row: unknown): boolean {
+  const rec = asRecord(row);
+  if (!rec) return false;
+  if (asId(rec.state_id) === 5) return true;
+  return rec.is_canceled === 1 || rec.is_canceled === true;
+}
+
+export type ReportPageSummary = {
+  scope: "page";
+  rows: number;
+  by_state: Record<"1" | "2" | "3" | "4" | "5" | "unknown", number>;
+  overdue: {
+    overdue: number;
+    not_overdue: number;
+    no_due_date: number;
+    closed: number;
+  };
+  by_employee: Array<{ to_user_id: number | null; rows: number; overdue: number }>;
+};
+
+/** Counts for the rows of one page. `now` decides whether a due_at is overdue. */
+export function summarizeReportPage(rows: unknown[], now: Date): ReportPageSummary {
+  const byState: ReportPageSummary["by_state"] = {
+    "1": 0,
+    "2": 0,
+    "3": 0,
+    "4": 0,
+    "5": 0,
+    unknown: 0,
+  };
+  const overdue: ReportPageSummary["overdue"] = {
+    overdue: 0,
+    not_overdue: 0,
+    no_due_date: 0,
+    closed: 0,
+  };
+  const employees = new Map<number | null, { rows: number; overdue: number }>();
+
+  for (const row of rows) {
+    const rec = asRecord(row);
+    const stateId = rec ? asId(rec.state_id) : undefined;
+    if (stateId !== undefined && stateId >= 1 && stateId <= 5) {
+      byState[String(stateId) as "1"] += 1;
+    } else {
+      byState.unknown += 1;
+    }
+
+    const closed = isClosedReportRow(row);
+    let rowIsOverdue = false;
+    if (closed) {
+      overdue.closed += 1;
+    } else {
+      const due = rec ? reportDueMillis(rec.due_at) : null;
+      if (due === null) overdue.no_due_date += 1;
+      else if (due < now.getTime()) {
+        overdue.overdue += 1;
+        rowIsOverdue = true;
+      } else overdue.not_overdue += 1;
+    }
+
+    const performer = rec ? (asId(rec.to_user_id) ?? null) : null;
+    const bucket = employees.get(performer) ?? { rows: 0, overdue: 0 };
+    bucket.rows += 1;
+    if (rowIsOverdue) bucket.overdue += 1;
+    employees.set(performer, bucket);
+  }
+
+  const byEmployee = [...employees.entries()]
+    .map(([to_user_id, counts]) => ({ to_user_id, rows: counts.rows, overdue: counts.overdue }))
+    .sort((a, b) => {
+      if (b.rows !== a.rows) return b.rows - a.rows;
+      if (a.to_user_id === null) return 1;
+      if (b.to_user_id === null) return -1;
+      return a.to_user_id - b.to_user_id;
+    });
+
+  return {
+    scope: "page",
+    rows: rows.length,
+    by_state: byState,
+    overdue,
+    by_employee: byEmployee,
+  };
+}
+
+export type ReportViewOptions = {
+  format?: "full" | "short";
+  fields?: readonly ReportShortField[];
+  summary?: boolean;
+  now?: Date;
+};
+
+/**
+ * Project a fetched report page.
+ * Full mode without summary returns the payload unchanged apart from ui_url already applied.
+ * Summary counts the primary list (`data`, then `tasks`, `items`, `rows`) so a second copy is not counted twice.
+ */
+export function presentTasksListReport(payload: unknown, options: ReportViewOptions = {}): unknown {
+  const format = options.format ?? "full";
+  const wantSummary = options.summary === true;
+  if (!wantSummary && format === "full") return payload;
+
+  const now = options.now ?? new Date();
+  const summary = wantSummary ? summarizeReportPage(primaryReportRows(payload), now) : undefined;
+  if (format === "full") {
+    if (Array.isArray(payload)) return { data: payload, summary };
+    const root = asRecord(payload);
+    if (!root) return { summary };
+    return { ...root, summary };
+  }
+
+  const fields = options.fields ?? REPORT_SHORT_FIELDS;
+  const project = (item: unknown) => projectShortRow(item, fields);
+  if (Array.isArray(payload)) {
+    const out: Record<string, unknown> = { format: "short", data: payload.map(project) };
+    if (summary) out.summary = summary;
+    return out;
+  }
+
+  const root = asRecord(payload);
+  if (!root) {
+    const out: Record<string, unknown> = { format: "short", data: [] };
+    if (summary) out.summary = summary;
+    return out;
+  }
+
+  const out: Record<string, unknown> = { ...root, format: "short" };
+  for (const key of REPORT_ROW_KEYS) {
+    if (Array.isArray(root[key])) {
+      out[key] = (root[key] as unknown[]).map(project);
+    }
+  }
+  if (summary) out.summary = summary;
+  return out;
+}
+
 /** GET /report/tasks_list_report for the active organization, then apply the program_id post-filter. */
-export async function queryTasksListReport(input: TasksListReportArgs): Promise<unknown> {
+export async function queryTasksListReport(
+  input: TasksListReportArgs,
+  options?: { now?: Date }
+): Promise<unknown> {
+  assertReportViewArgs(input);
   const params = buildTasksListReportParams(input);
   const data = await kvantRequest({
     method: "GET",
     path: "/report/tasks_list_report",
     params,
   });
-  if (input.program_id !== undefined) {
-    return filterReportByProgramId(data, input.program_id);
-  }
-  return data;
+  const filtered =
+    input.program_id !== undefined ? filterReportByProgramId(data, input.program_id) : data;
+  const enriched = enrichTasksWithUiUrl(filtered);
+  return presentTasksListReport(enriched, {
+    format: input.format,
+    fields: input.fields,
+    summary: input.summary === true,
+    now: options?.now,
+  });
 }
 
 export function registerReportsTools(server: McpServer) {
@@ -278,6 +613,7 @@ export function registerReportsTools(server: McpServer) {
     "kvant_reports_tasks_list",
     TASKS_LIST_REPORT_DESCRIPTION,
     tasksListReportInputShape,
+    readOnlyAnnotations,
     async (args) => {
       const result = await forOrganizations(args.organization, { allowAll: true }, () =>
         queryTasksListReport(args)

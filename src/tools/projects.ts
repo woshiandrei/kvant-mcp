@@ -3,6 +3,7 @@ import { forOrganizations, jsonResult, kvantRequest } from "../client.js";
 import { updateProject } from "../program-update.js";
 import { organizationReadShape, organizationWriteShape } from "../session.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { destructiveAnnotations, readOnlyAnnotations } from "./annotations.js";
 
 const PROJECT_UPDATE_DESCRIPTION =
   "Update a project. Reads GET /program/{id}, overlays only keys passed in data, and sends one PUT of the full object. Omitted fields are kept. null clears a field. " +
@@ -14,6 +15,7 @@ export function registerProjectsTools(server: McpServer) {
     "kvant_projects_list",
     "Get list of projects",
     { ...organizationReadShape },
+    readOnlyAnnotations,
     async ({ organization }) => {
       const result = await forOrganizations(organization, { allowAll: true }, async () =>
         kvantRequest({ method: "GET", path: "/program" })
@@ -80,6 +82,7 @@ export function registerProjectsTools(server: McpServer) {
       program_id: z.number().describe("Project ID"),
       ...organizationWriteShape,
     },
+    destructiveAnnotations,
     async ({ program_id, organization }) => {
       const result = await forOrganizations(organization, { allowAll: false }, async () =>
         kvantRequest({ method: "DELETE", path: `/program/${program_id}` })

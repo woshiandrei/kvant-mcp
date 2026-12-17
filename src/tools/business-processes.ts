@@ -2,12 +2,14 @@ import { z } from "zod";
 import { forOrganizations, jsonResult, kvantRequest } from "../client.js";
 import { organizationReadShape, organizationWriteShape } from "../session.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { readOnlyAnnotations } from "./annotations.js";
 
 export function registerBusinessProcessesTools(server: McpServer) {
   server.tool(
     "kvant_business_processes_list",
     "List business processes",
     { ...organizationReadShape },
+    readOnlyAnnotations,
     async ({ organization }) => {
       const result = await forOrganizations(organization, { allowAll: true }, async () =>
         kvantRequest({ method: "GET", path: "/business_processes" })
