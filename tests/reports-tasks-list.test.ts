@@ -225,6 +225,9 @@ describe("kvant_reports_tasks_list schema", () => {
       "start_date_to",
       "end_date_from",
       "end_date_to",
+      "format",
+      "fields",
+      "summary",
     ]) {
       assert.match(TASKS_LIST_REPORT_DESCRIPTION, new RegExp(name));
       const field = tasksListReportInputSchema.shape[name as "offset"];
@@ -234,6 +237,8 @@ describe("kvant_reports_tasks_list schema", () => {
     assert.match(TASKS_LIST_REPORT_DESCRIPTION, /Omit offset and limit/);
     assert.match(TASKS_LIST_REPORT_DESCRIPTION, /last_done_at/);
     assert.match(TASKS_LIST_REPORT_DESCRIPTION, /task_filter_type_id/);
+    assert.match(TASKS_LIST_REPORT_DESCRIPTION, /summary covers one page only/);
+    assert.match(TASKS_LIST_REPORT_DESCRIPTION, /this page only/);
   });
 
   it("accepts a legacy call and a filtered page", () => {
