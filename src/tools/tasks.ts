@@ -13,6 +13,7 @@ import {
   organizationWriteShape,
 } from "../session.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { destructiveAnnotations, readOnlyAnnotations } from "./annotations.js";
 
 const TASK_RESPONSE_GUIDE =
   "How to read a communication object: " +
@@ -381,6 +382,7 @@ export function registerTasksTools(server: McpServer) {
         ),
       ...organizationReadShape,
     },
+    readOnlyAnnotations,
     async (args) => {
       const result = await forOrganizations(args.organization, { allowAll: true }, async () => {
         const nested = args.filters && typeof args.filters === "object" ? args.filters : {};
@@ -459,6 +461,7 @@ export function registerTasksTools(server: McpServer) {
       task_key: z.string().describe("Communication key from the list/get response (field key), not numeric id."),
       ...organizationReadShape,
     },
+    readOnlyAnnotations,
     async ({ task_key, organization }) => {
       const result = await forOrganizations(organization, { allowAll: true }, async () => {
         const communication = await kvantRequest({ method: "GET", path: `/tasks/${task_key}` });
@@ -657,6 +660,7 @@ export function registerTasksTools(server: McpServer) {
       task_id: z.number().describe("Numeric communication id (not key)."),
       ...organizationWriteShape,
     },
+    destructiveAnnotations,
     async ({ task_id, organization }) => {
       const result = await forOrganizations(organization, { allowAll: false }, async () =>
         kvantRequest({ method: "DELETE", path: `/tasks/${task_id}` })
@@ -904,6 +908,7 @@ export function registerTasksTools(server: McpServer) {
       task_id: z.number().describe("Task ID"),
       ...organizationReadShape,
     },
+    readOnlyAnnotations,
     async ({ task_id, organization }) => {
       const result = await forOrganizations(organization, { allowAll: true }, async () =>
         kvantRequest({ method: "GET", path: `/tasks/${task_id}/logs` })
@@ -961,6 +966,7 @@ export function registerTasksTools(server: McpServer) {
       task_id: z.number().describe("Task ID"),
       ...organizationReadShape,
     },
+    readOnlyAnnotations,
     async ({ task_id, organization }) => {
       const result = await forOrganizations(organization, { allowAll: true }, async () =>
         kvantRequest({ method: "GET", path: `/tasks/${task_id}/checklists` })
@@ -976,6 +982,7 @@ export function registerTasksTools(server: McpServer) {
       date: z.string().describe("Date in YYYY-MM-DD format"),
       ...organizationReadShape,
     },
+    readOnlyAnnotations,
     async ({ date, organization }) => {
       const result = await forOrganizations(organization, { allowAll: true }, async () => {
         const data = await kvantRequest({ method: "GET", path: `/tasks/todo/${date}` });

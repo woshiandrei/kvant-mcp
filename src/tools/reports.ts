@@ -2,6 +2,7 @@ import { z } from "zod";
 import { forOrganizations, jsonResult, kvantRequest, type KvantQueryValue } from "../client.js";
 import { organizationReadShape } from "../session.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { readOnlyAnnotations } from "./annotations.js";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -278,6 +279,7 @@ export function registerReportsTools(server: McpServer) {
     "kvant_reports_tasks_list",
     TASKS_LIST_REPORT_DESCRIPTION,
     tasksListReportInputShape,
+    readOnlyAnnotations,
     async (args) => {
       const result = await forOrganizations(args.organization, { allowAll: true }, () =>
         queryTasksListReport(args)
