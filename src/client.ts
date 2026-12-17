@@ -181,6 +181,8 @@ function enrichOneTask(item: unknown, subdomain: string): unknown {
   return { ...rec, ui_url: url };
 }
 
+const TASK_LIST_KEYS = ["data", "tasks", "items", "rows"] as const;
+
 /** Attach ui_url to task-like objects using the active org subdomain. */
 export function enrichTasksWithUiUrl(payload: unknown): unknown {
   const subdomain = getActiveOrg().subdomain;
@@ -201,8 +203,10 @@ export function enrichTasksWithUiUrl(payload: unknown): unknown {
   if (root.communication !== undefined) {
     out.communication = enrichOneTask(root.communication, subdomain);
   }
-  if (Array.isArray(root.data)) {
-    out.data = root.data.map((item) => enrichOneTask(item, subdomain));
+  for (const key of TASK_LIST_KEYS) {
+    if (Array.isArray(root[key])) {
+      out[key] = (root[key] as unknown[]).map((item) => enrichOneTask(item, subdomain));
+    }
   }
   return out;
 }

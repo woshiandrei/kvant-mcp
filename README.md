@@ -45,4 +45,6 @@ A call that only passes `task_filter_type_id` and optional `program_id` / `progr
 
 `last_done_at` in this report is the upstream value. This tool does not load the work log, so it does not correct a timezone shift on that field. `kvant_tasks_get` does, using the completion log.
 
+Each row with a string `key` includes `ui_url` (`https://{subdomain}.kvant.app/tasks/show/{key}`). With `organization: "all"`, each organization uses its own subdomain. A row without a string `key`, or a session with no subdomain, has no `ui_url`.
+
 This tool does not list open communications of every employee in the organization. That needs a separate permissions decision.

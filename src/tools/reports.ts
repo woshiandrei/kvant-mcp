@@ -1,5 +1,11 @@
 import { z } from "zod";
-import { forOrganizations, jsonResult, kvantRequest, type KvantQueryValue } from "../client.js";
+import {
+  enrichTasksWithUiUrl,
+  forOrganizations,
+  jsonResult,
+  kvantRequest,
+  type KvantQueryValue,
+} from "../client.js";
 import { organizationReadShape } from "../session.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { readOnlyAnnotations } from "./annotations.js";
@@ -84,7 +90,8 @@ export const TASKS_LIST_REPORT_DESCRIPTION =
   "Pagination and filters are optional and are sent only when set: offset, limit, state_id (open states 1 Incoming, 2 Accepted, 3 In Progress, 4 Approve), to_user_id (performer), creator_id (sender), start_date_from, start_date_to, end_date_from, end_date_to. " +
   "Omit offset and limit to keep the previous request: those query params are not added, and the Open API returns its default first page. " +
   "Dates are YYYY-MM-DD or YYYY-MM-DD HH:mm:ss with no T and no timezone. " +
-  "last_done_at in this report is the upstream value. The API can shift it by the completer's timezone versus +03. This tool does not load the work log, so it does not correct that field; kvant_tasks_get does, using the completion log.";
+  "last_done_at in this report is the upstream value. The API can shift it by the completer's timezone versus +03. This tool does not load the work log, so it does not correct that field; kvant_tasks_get does, using the completion log. " +
+  "Each row with a string key gets ui_url https://{subdomain}.kvant.app/tasks/show/{key}. With organization \"all\", the URL uses that organization's subdomain. A row with no string key, or a session with no subdomain, omits ui_url.";
 
 export const tasksListReportInputShape = {
   task_filter_type_id: z
@@ -268,10 +275,9 @@ export async function queryTasksListReport(input: TasksListReportArgs): Promise<
     path: "/report/tasks_list_report",
     params,
   });
-  if (input.program_id !== undefined) {
-    return filterReportByProgramId(data, input.program_id);
-  }
-  return data;
+  const filtered =
+    input.program_id !== undefined ? filterReportByProgramId(data, input.program_id) : data;
+  return enrichTasksWithUiUrl(filtered);
 }
 
 export function registerReportsTools(server: McpServer) {
